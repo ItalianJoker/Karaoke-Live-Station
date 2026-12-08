@@ -10,6 +10,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/)-style sections.
 
 _(empty)_
 
+## [2.3.11] — STT Vocal Stem + Backend Chip + Mac Zip Honesty — 2026-12-08
+
+Release **v2.3.11** closes the top honesty gaps from the software feature review: wire `sttPreferVocalStem` to real AI vocals export (Demucs stem / MDX residual) with mix fallback; show session-truth `sttBackend` (CUDA/BLAS) in Downloads like Instrumental `ortBackend`; align Mac packaging language and `AppUpdateChecker` with unsigned arm64 **zip** reality (no false `.dmg` preference). Soft-fail, UPPERCASE, display exclusivity unchanged. Package **2.3.11**.
+
+### Added
+- **IT:** Export stem vocale AI (`*.vocals.wav`) durante la separazione strumentale; STT preferisce lo stem quando `sttPreferVocalStem` è attivo (AI), altrimenti mix.
+- **EN:** AI vocals stem export (`*.vocals.wav`) during instrumental separation; STT prefers the stem when `sttPreferVocalStem` is on (AI), else mix.
+- **IT/EN/ES/FR:** Chip Download `sttBackend` (CUDA / BLAS/CPU) + notice soft fallback CUDA→BLAS.
+
+### Changed
+- **IT/EN:** `AppUpdateChecker` preferisce `arm64-mac.zip` prima di eventuali `.dmg` legacy; README/manuali dichiarano zip unsigned Apple Silicon only.
+- App version **2.3.11** in `package.json` / lockfile / CHANGELOG / RELEASE_NOTES / manuals.
+
+### Fixed
+- **IT/EN:** Toggle “preferisci stem vocale” non era più UI-only (`vocalStemPath: null` hard-coded).
+- **IT/EN:** Soft fallback CUDA→BLAS STT non era visibile in Downloads (solo `ortBackend` strumentale).
+
+### Breaking Changes
+- None. Prefer-stem off keeps STT-before-instrumental on original mix. Soft-fail / burn-in vs Stage exclusivity unchanged.
+
 ## [2.3.10] — STT Karaoke UPPERCASE Display — 2026-10-20
 
 Release **v2.3.10** shows STT karaoke lyrics in **UPPERCASE** on both Stage overlay and ASS burn-in (same `karaokeDisplayText` helper). Stored `.karaoke.json` casing, BPE merge, syllable timings, display-mode exclusivity, and soft-fail unchanged. Includes v2.3.9 (cublasLt companion). Package **2.3.10**.

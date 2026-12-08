@@ -481,6 +481,15 @@ export interface DownloadProgressPayload {
   ortNumThreads?: number;
   /** Why WebGPU fell back to WASM/CPU (one-shot disclosure for UI) */
   ortFallbackReason?: string;
+  /**
+   * Effective whisper-cli backend for karaoke STT (session truth).
+   * Distinct from Instrumental ORT `ortBackend` (CUDA/BLAS ≠ WebGPU/WASM).
+   */
+  sttBackend?: 'blas' | 'cublas-11.8';
+  /** whisper-cli thread count when known */
+  sttThreads?: number;
+  /** Why CUDA whisper soft-fell back to BLAS (one-shot disclosure for UI) */
+  sttFallbackReason?: string;
 }
 
 /**
@@ -551,6 +560,11 @@ export interface StartDownloadOptions {
    * Prefer per-track metadata when known; else UI language heuristic.
    */
   sttLanguage?: string;
+  /**
+   * Prefer AI vocals stem for STT when AI instrumental can export it.
+   * Honest fallback to original mix when stem unavailable.
+   */
+  sttPreferVocalStem?: boolean;
 }
 
 /**

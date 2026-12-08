@@ -80,7 +80,7 @@ L’applicazione consente **una sola istanza** in esecuzione. Un secondo avvio v
 
 - **Linux** (Ubuntu/Debian, Fedora, Arch e simili)
 - **Windows** 10/11 a 64 bit
-- **macOS** 11+ (Apple Silicon e Intel)
+- **macOS** 11+ — le release ufficiali CI sono solo **zip arm64 Apple Silicon unsigned** (niente `.dmg` / notarizzazione). Intel Mac non coperto dall’artifact Actions.
 
 Consigliati: desktop esteso a **due monitor** (Regia + Palco) e, se possibile, interfaccia audio USB multi-uscita per separare Master e cuffie CUE.
 

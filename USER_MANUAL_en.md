@@ -80,7 +80,7 @@ The application allows **only one running instance**. A second launch is blocked
 
 - **Linux** (Ubuntu/Debian, Fedora, Arch and similar)
 - **Windows** 10/11 64-bit
-- **macOS** 11+ (Apple Silicon and Intel)
+- **macOS** 11+ — official CI releases are **unsigned Apple Silicon (arm64) `.zip`** only (no `.dmg` / notarization). Intel Macs are not covered by the Actions artifact.
 
 Recommended: extended desktop with **two monitors** (Control + Stage) and, if possible, a multi-output USB audio interface to separate Master and CUE headphones.
 

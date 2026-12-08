@@ -177,6 +177,16 @@ export const ControlWindow: React.FC = () => {
     return null;
   };
 
+  /** Session-truth whisper-cli backend (CUDA / BLAS) — distinct from Instrumental ORT chip. */
+  const formatSttBackendChip = (dl: DownloadProgressPayload): string | null => {
+    const sttPhase =
+      dl.status === 'stt_ensuring' || dl.status === 'stt_transcribing' || Boolean(dl.sttBackend);
+    if (!sttPhase || !dl.sttBackend) return null;
+    if (dl.sttBackend === 'cublas-11.8') return t('library.sttBackendCuda');
+    if (dl.sttBackend === 'blas') return t('library.sttBackendBlas');
+    return null;
+  };
+
 
   // View tabs on right panel: 'queue' | 'library' | 'history'
   const [activeRightTab, setActiveRightTab] = useState<'queue' | 'library' | 'history'>(() => {
@@ -1439,9 +1449,14 @@ export const ControlWindow: React.FC = () => {
             !/^n\/?a$/i.test(dl.eta);
           const statusLabel = formatDownloadStatusLabel(dl);
           const ortChip = formatOrtBackendChip(dl);
+          const sttChip = formatSttBackendChip(dl);
           const ortThreads =
             typeof dl.ortNumThreads === 'number' && Number.isFinite(dl.ortNumThreads)
               ? t('library.ortThreads', { n: dl.ortNumThreads })
+              : null;
+          const sttThreads =
+            typeof dl.sttThreads === 'number' && Number.isFinite(dl.sttThreads)
+              ? t('library.ortThreads', { n: dl.sttThreads })
               : null;
           const statusTone =
             dl.alreadyExists || dl.status === 'error' || Boolean(dl.warningMessage)
@@ -1467,9 +1482,20 @@ export const ControlWindow: React.FC = () => {
                         {ortThreads ? ` · ${ortThreads}` : ''}
                       </span>
                     ) : null}
+                    {sttChip ? (
+                      <span className="ml-1 inline-flex items-center gap-1 rounded border border-slate-600/70 bg-slate-800/80 px-1 py-0.5 text-[9px] text-emerald-300">
+                        {sttChip}
+                        {sttThreads ? ` · ${sttThreads}` : ''}
+                      </span>
+                    ) : null}
                     {dl.ortFallbackReason ? (
                       <span className="block text-[9px] text-amber-400/90 mt-0.5">
                         {t('library.ortFallbackNotice', { reason: dl.ortFallbackReason })}
+                      </span>
+                    ) : null}
+                    {dl.sttFallbackReason ? (
+                      <span className="block text-[9px] text-amber-400/90 mt-0.5">
+                        {t('library.sttFallbackNotice', { reason: dl.sttFallbackReason })}
                       </span>
                     ) : null}
                   </span>
@@ -1752,9 +1778,14 @@ export const ControlWindow: React.FC = () => {
                       !/^n\/?a$/i.test(dl.eta);
                     const statusLabel = formatDownloadStatusLabel(dl);
                     const ortChip = formatOrtBackendChip(dl);
+                    const sttChip = formatSttBackendChip(dl);
                     const ortThreads =
                       typeof dl.ortNumThreads === 'number' && Number.isFinite(dl.ortNumThreads)
                         ? t('library.ortThreads', { n: dl.ortNumThreads })
+                        : null;
+                    const sttThreads =
+                      typeof dl.sttThreads === 'number' && Number.isFinite(dl.sttThreads)
+                        ? t('library.ortThreads', { n: dl.sttThreads })
                         : null;
                     const statusTone =
                       dl.alreadyExists || dl.status === 'error' || Boolean(dl.warningMessage)
@@ -1780,9 +1811,20 @@ export const ControlWindow: React.FC = () => {
                                 {ortThreads ? ` · ${ortThreads}` : ''}
                               </span>
                             ) : null}
+                            {sttChip ? (
+                              <span className="ml-1 inline-flex items-center gap-1 rounded border border-slate-600/70 bg-slate-800/80 px-1 py-0.5 text-[9px] text-emerald-300">
+                                {sttChip}
+                                {sttThreads ? ` · ${sttThreads}` : ''}
+                              </span>
+                            ) : null}
                             {dl.ortFallbackReason ? (
                               <span className="block text-[9px] text-amber-400/90 mt-0.5">
                                 {t('library.ortFallbackNotice', { reason: dl.ortFallbackReason })}
+                              </span>
+                            ) : null}
+                            {dl.sttFallbackReason ? (
+                              <span className="block text-[9px] text-amber-400/90 mt-0.5">
+                                {t('library.sttFallbackNotice', { reason: dl.sttFallbackReason })}
                               </span>
                             ) : null}
                           </span>

@@ -63,16 +63,26 @@ export function selectPlatformAsset(
     );
     if (winZip) return winZip;
   } else if (isMac) {
-    // Prefer dmg or mac zip (match arm64 if running on arm)
-    const dmg = isArm
-      ? assets.find((a) => a.name.toLowerCase().includes('arm64') && a.name.toLowerCase().endsWith('.dmg')) ||
-        assets.find((a) => a.name.toLowerCase().endsWith('.dmg'))
-      : assets.find((a) => a.name.toLowerCase().endsWith('.dmg'));
-    if (dmg) return dmg;
-    const macZip = assets.find((a) =>
-      a.name.toLowerCase().includes('mac') && a.name.toLowerCase().endsWith('.zip')
+    // CI ships unsigned Apple Silicon arm64 zip only (no DMG / notarization).
+    // Prefer arm64-mac.zip, then any mac zip; .dmg only as last-resort legacy asset.
+    const armZip = assets.find(
+      (a) =>
+        a.name.toLowerCase().includes('arm64') &&
+        a.name.toLowerCase().includes('mac') &&
+        a.name.toLowerCase().endsWith('.zip')
+    );
+    if (armZip) return armZip;
+    const macZip = assets.find(
+      (a) => a.name.toLowerCase().includes('mac') && a.name.toLowerCase().endsWith('.zip')
     );
     if (macZip) return macZip;
+    const dmg = isArm
+      ? assets.find(
+          (a) =>
+            a.name.toLowerCase().includes('arm64') && a.name.toLowerCase().endsWith('.dmg')
+        ) || assets.find((a) => a.name.toLowerCase().endsWith('.dmg'))
+      : assets.find((a) => a.name.toLowerCase().endsWith('.dmg'));
+    if (dmg) return dmg;
   } else {
     // Linux: prefer AppImage (match arm64/x86_64 if available), fallback to deb
     const appImage = isArm

@@ -19,9 +19,13 @@ import type { OrtWasmManager } from './OrtWasmManager';
 import type { Logger } from './Logger';
 import type { WhisperCppManager } from './WhisperCppManager';
 import { processKaraokeSttOverlay } from './KaraokeSttProcessor';
-import { coerceWhisperModelId } from '../../shared/whisperStt';
+import { coerceWhisperModelId, type WhisperCliBackend } from '../../shared/whisperStt';
 import { buildKaraokeLocalUri } from '../../shared/karaokeLocalPath';
 import { findMediaMatchInTree } from '../../shared/libraryScanner';
+import {
+  coerceInstrumentalVocalRemoverMethod,
+  isAiVocalRemoverMethod
+} from '../../shared/vocalRemover';
 import {
   YTDLP_INSTRUMENTAL_SUB_LANGS,
   buildYtDlpOutputTemplate,
@@ -106,7 +110,7 @@ export interface DownloadOptions {
    */
   includeSubtitles?: boolean;
   /**
-   * When true: after instrumental remux, run karaoke STT (whisper.cpp) on the original mix.
+   * When true: run karaoke STT (whisper.cpp) on original mix and/or AI vocals stem.
    * Failure is best-effort — does not invalidate the instrumental file.
    */
   generateKaraokeStt?: boolean;
@@ -115,6 +119,11 @@ export interface DownloadOptions {
   sttDisplayMode?: 'burn-in' | 'stage';
   /** Whisper `-l` language hint; omit for auto-detect. */
   sttLanguage?: string;
+  /**
+   * Prefer AI vocals stem for STT when AI instrumental can export it.
+   * Honest fallback: original mix when stem unavailable (algo path / export miss).
+   */
+  sttPreferVocalStem?: boolean;
 }
 
 /**
@@ -1174,8 +1183,18 @@ export class DownloadManager {
             const signal = job?.abortController.signal;
             const willRunStt =
               options.generateKaraokeStt === true && Boolean(this.whisperManager) && Boolean(options.trackId);
-            // Script path from Whisper on original — promoted beside instrumental after remux.
+            // Script path from Whisper — promoted beside instrumental after remux.
             let sttScriptPath: string | null = null;
+            const sttDisplayMode =
+              options.sttDisplayMode === 'stage' ? 'stage' : 'burn-in';
+            const preferVocalStem = options.sttPreferVocalStem !== false;
+            const instrumentalMethod = coerceInstrumentalVocalRemoverMethod(
+              options.vocalRemoverAlgorithm
+            );
+            const isAiInstrumental = isAiVocalRemoverMethod(instrumentalMethod);
+            // Prefer-stem + AI: export vocals during AI, run Whisper before remux.
+            // Prefer-stem off / algo: STT on original mix before instrumental (Zero Regression).
+            const deferSttForVocalStem = willRunStt && preferVocalStem && isAiInstrumental;
 
             if (options.generateKaraokeStt === true && !willRunStt) {
               // Soft-skip: operator asked for STT but gate failed — instrumental continues.
@@ -1199,176 +1218,222 @@ export class DownloadManager {
               });
             }
 
-            // Pipeline order (Luca): download original → Whisper STT → remove vocals → remux
-            // instrumental → attach/promote sidecar onto final instrumental.
-            // Invariant (#86): never pass instrumentalOut / aiOutputWavPath as Whisper audio.
-            if (
-              willRunStt &&
-              this.whisperManager &&
-              options.trackId &&
-              originalVideoPath &&
-              fs.existsSync(originalVideoPath)
-            ) {
-              try {
-                const sttSignal = job?.abortController.signal;
-                if ((payload.status as DownloadProgressPayload['status']) !== 'cancelled') {
-                  payload.status = 'stt_ensuring';
-                  payload.percent = 0;
+            /** Apply STT progress + result into download payload / soft-fail / subtitlePath. */
+            const applySttProgressMeta = (meta?: {
+              etaSec?: number;
+              sttBackend?: WhisperCliBackend;
+              sttThreads?: number;
+              sttFallbackReason?: string;
+            }) => {
+              if (meta?.sttBackend === 'blas' || meta?.sttBackend === 'cublas-11.8') {
+                payload.sttBackend = meta.sttBackend;
+              }
+              if (typeof meta?.sttThreads === 'number' && Number.isFinite(meta.sttThreads)) {
+                payload.sttThreads = meta.sttThreads;
+              }
+              if (typeof meta?.sttFallbackReason === 'string' && meta.sttFallbackReason) {
+                payload.sttFallbackReason = meta.sttFallbackReason;
+              }
+              if (typeof meta?.etaSec === 'number' && Number.isFinite(meta.etaSec)) {
+                payload.eta = DownloadManager.formatEtaSeconds(meta.etaSec);
+              }
+            };
+
+            const runKaraokeSttJob = async (vocalStemPath: string | null): Promise<'ok' | 'cancelled' | 'soft-fail'> => {
+              if (!this.whisperManager || !options.trackId || !originalVideoPath) {
+                return 'soft-fail';
+              }
+              const sttSignal = job?.abortController.signal;
+              if ((payload.status as DownloadProgressPayload['status']) !== 'cancelled') {
+                payload.status = 'stt_ensuring';
+                payload.percent = 0;
+                payload.speed = '';
+                payload.eta = '--:--';
+                this.emitProgress({ ...payload });
+              }
+              // Invariant (#86): never pass instrumentalOut / aiOutputWavPath as Whisper audio.
+              const sttInputPath = originalVideoPath;
+              this.logger?.info(
+                'DownloadManager',
+                vocalStemPath
+                  ? `Karaoke STT on AI vocals stem (fallback mix=${sttInputPath})`
+                  : `Karaoke STT on original mix: input=${sttInputPath} (never instrumentalOut)`,
+                {
+                  downloadId,
+                  originalVideoPath,
+                  instrumentalOut,
+                  aiOutputWavPath,
+                  vocalStemPath: vocalStemPath || null,
+                  preferVocalStem,
+                  deferSttForVocalStem,
+                  trackId: options.trackId,
+                  sttModelId: coerceWhisperModelId(options.sttModelId)
+                }
+              );
+              const sttResult = await processKaraokeSttOverlay({
+                inputVideoPath: sttInputPath,
+                trackId: String(options.trackId),
+                libraryPath: options.libraryPath,
+                modelId: coerceWhisperModelId(options.sttModelId),
+                language:
+                  options.sttLanguage && options.sttLanguage !== 'auto'
+                    ? options.sttLanguage
+                    : undefined,
+                displayMode: sttDisplayMode,
+                // Real AI vocals when present; processor falls back to mix if missing.
+                vocalStemPath,
+                // ASS only when burn-in mode (Stage-only must not hardsub the MP4).
+                burnInAss: sttDisplayMode === 'burn-in',
+                whisperManager: this.whisperManager,
+                signal: sttSignal,
+                logger: this.logger,
+                correlationId: downloadId,
+                aiEnableGpu: options.aiEnableGpu,
+                aiGpuPreference: options.aiGpuPreference,
+                aiCpuThreads: options.aiCpuThreads,
+                onProgress: (phase, percent, meta) => {
+                  if (payload.status === 'cancelled') return;
+                  if (phase === 'ensuring_engine') {
+                    payload.status = 'stt_ensuring';
+                  } else {
+                    payload.status = 'stt_transcribing';
+                  }
+                  payload.percent = Math.max(0, Math.min(100, percent));
                   payload.speed = '';
-                  payload.eta = '--:--';
+                  applySttProgressMeta(meta);
                   this.emitProgress({ ...payload });
                 }
-                // Whisper on original video (speech-bearing). Never instrumentalOut.
-                const sttInputPath = originalVideoPath;
-                this.logger?.info(
+              });
+              if (sttResult.sttBackend === 'blas' || sttResult.sttBackend === 'cublas-11.8') {
+                payload.sttBackend = sttResult.sttBackend;
+              }
+              if (typeof sttResult.sttThreads === 'number') {
+                payload.sttThreads = sttResult.sttThreads;
+              }
+              if (sttResult.sttFallbackReason) {
+                payload.sttFallbackReason = sttResult.sttFallbackReason;
+              }
+              if (sttResult.cancelled) {
+                return 'cancelled';
+              }
+              if (!sttResult.success) {
+                sttSoftFailWarning =
+                  sttResult.error ||
+                  `Karaoke STT failed (${sttDisplayMode}) — instrumental saved without lyrics`;
+                this.logger?.warn(
                   'DownloadManager',
-                  `Karaoke STT before instrumental: input=${sttInputPath} (never instrumentalOut)`,
+                  'Karaoke STT soft-fail (continuing instrumental without lyrics)',
+                  {
+                    downloadId,
+                    trackId: options.trackId,
+                    sttError: sttResult.error || 'unknown',
+                    sttDisplayMode,
+                    usedVocalStem: sttResult.usedVocalStem,
+                    sttBackend: sttResult.sttBackend || null,
+                    outcome: 'soft-fail'
+                  }
+                );
+                return 'soft-fail';
+              }
+              if (sttResult.scriptPath && fs.existsSync(sttResult.scriptPath)) {
+                sttScriptPath = sttResult.scriptPath;
+                if (sttDisplayMode === 'burn-in') {
+                  if (sttResult.assPath && fs.existsSync(sttResult.assPath)) {
+                    subtitlePath = sttResult.assPath;
+                  } else {
+                    const siblingAss = findSiblingSubtitle(originalVideoPath);
+                    if (siblingAss) subtitlePath = siblingAss;
+                  }
+                } else {
+                  subtitlePath = null;
+                }
+                this.logger?.info('DownloadManager', 'Karaoke STT hard-success (sidecar ready)', {
+                  downloadId,
+                  trackId: options.trackId,
+                  scriptPath: sttScriptPath,
+                  assPath: sttResult.assPath || null,
+                  sttDisplayMode,
+                  subtitlePathForBurnIn: subtitlePath || null,
+                  usedVocalStem: sttResult.usedVocalStem,
+                  sttBackend: sttResult.sttBackend || null,
+                  lines: sttResult.script?.lines?.length ?? null,
+                  outcome: 'success'
+                });
+                return 'ok';
+              }
+              sttSoftFailWarning =
+                'Karaoke STT reported success but script missing on disk — instrumental without lyrics';
+              this.logger?.warn(
+                'DownloadManager',
+                'Karaoke STT reported success but scriptPath missing on disk (soft-fail)',
+                {
+                  downloadId,
+                  trackId: options.trackId,
+                  scriptPath: sttResult.scriptPath || null,
+                  outcome: 'soft-fail'
+                }
+              );
+              return 'soft-fail';
+            };
+
+            // Pipeline: prefer-stem+AI defers STT until vocals export; else STT before instrumental.
+            // Invariant (#86): never pass instrumentalOut / aiOutputWavPath as Whisper audio.
+            if (willRunStt && !deferSttForVocalStem) {
+              if (originalVideoPath && fs.existsSync(originalVideoPath) && this.whisperManager) {
+                try {
+                  const outcome = await runKaraokeSttJob(null);
+                  if (outcome === 'cancelled') {
+                    this.logger?.info('DownloadManager', 'Karaoke STT cancelled with download', {
+                      downloadId,
+                      trackId: options.trackId
+                    });
+                    cleanupInstrumentalRunTemps(false);
+                    payload.status = 'cancelled';
+                    payload.errorMessage = 'Download cancelled by user';
+                    this.emitProgress({ ...payload });
+                    this.activeJobs.delete(downloadId);
+                    this.activeUrls.delete(dedupUrlKey);
+                    return;
+                  }
+                } catch (sttErr) {
+                  sttSoftFailWarning =
+                    sttErr instanceof Error
+                      ? sttErr.message
+                      : 'Karaoke STT failed — instrumental saved without lyrics';
+                  this.logger?.warn(
+                    'DownloadManager',
+                    'Karaoke STT threw (soft-fail; continuing instrumental)',
+                    {
+                      downloadId,
+                      trackId: options.trackId,
+                      error: sttErr instanceof Error ? sttErr.message : String(sttErr),
+                      outcome: 'soft-fail'
+                    }
+                  );
+                }
+              } else {
+                sttSoftFailWarning =
+                  'Karaoke STT skipped (original video missing) — instrumental without lyrics';
+                this.logger?.warn(
+                  'DownloadManager',
+                  'Karaoke STT gated true but original missing — soft-fail skip',
                   {
                     downloadId,
                     originalVideoPath,
-                    instrumentalOut,
-                    aiOutputWavPath,
-                    trackId: options.trackId,
-                    sttModelId: coerceWhisperModelId(options.sttModelId)
-                  }
-                );
-                // Mutually exclusive display: burn-in ASS vs Stage overlay only (default burn-in).
-                const sttDisplayMode =
-                  options.sttDisplayMode === 'stage' ? 'stage' : 'burn-in';
-                const sttResult = await processKaraokeSttOverlay({
-                  inputVideoPath: sttInputPath,
-                  trackId: String(options.trackId),
-                  libraryPath: options.libraryPath,
-                  modelId: coerceWhisperModelId(options.sttModelId),
-                  language:
-                    options.sttLanguage && options.sttLanguage !== 'auto'
-                      ? options.sttLanguage
-                      : undefined,
-                  displayMode: sttDisplayMode,
-                  // Vocal stem export not wired yet — do not pass instrumental extract.
-                  vocalStemPath: null,
-                  // Instrumental remux does not exist yet — promote sidecar after remux.
-                  // ASS only when burn-in mode (Stage-only must not hardsub the MP4).
-                  burnInAss: sttDisplayMode === 'burn-in',
-                  whisperManager: this.whisperManager,
-                  signal: sttSignal,
-                  logger: this.logger,
-                  correlationId: downloadId,
-                  // Same Settings knobs as Instrumental AI → whisper.cpp backends (not ORT WebGPU).
-                  aiEnableGpu: options.aiEnableGpu,
-                  aiGpuPreference: options.aiGpuPreference,
-                  aiCpuThreads: options.aiCpuThreads,
-                  onProgress: (phase, percent, meta) => {
-                    if (payload.status === 'cancelled') return;
-                    if (phase === 'ensuring_engine') {
-                      payload.status = 'stt_ensuring';
-                    } else {
-                      payload.status = 'stt_transcribing';
-                    }
-                    payload.percent = Math.max(0, Math.min(100, percent));
-                    payload.speed = '';
-                    // Mirror Instrumental onAiEta → Downloads menu ETA during STT.
-                    if (typeof meta?.etaSec === 'number' && Number.isFinite(meta.etaSec)) {
-                      payload.eta = DownloadManager.formatEtaSeconds(meta.etaSec);
-                    }
-                    this.emitProgress({ ...payload });
-                  }
-                });
-                if (sttResult.cancelled) {
-                  this.logger?.info('DownloadManager', 'Karaoke STT cancelled with download', {
-                    downloadId,
-                    trackId: options.trackId
-                  });
-                  cleanupInstrumentalRunTemps(false);
-                  payload.status = 'cancelled';
-                  payload.errorMessage = 'Download cancelled by user';
-                  this.emitProgress({ ...payload });
-                  this.activeJobs.delete(downloadId);
-                  this.activeUrls.delete(dedupUrlKey);
-                  return;
-                }
-                if (!sttResult.success) {
-                  // Soft-fail: continue vocal removal + remux without lyrics (not a hard download error).
-                  sttSoftFailWarning =
-                    sttResult.error ||
-                    `Karaoke STT failed (${sttDisplayMode}) — instrumental saved without lyrics`;
-                  this.logger?.warn(
-                    'DownloadManager',
-                    'Karaoke STT soft-fail (continuing instrumental without lyrics)',
-                    {
-                      downloadId,
-                      trackId: options.trackId,
-                      sttError: sttResult.error || 'unknown',
-                      sttDisplayMode,
-                      usedVocalStem: sttResult.usedVocalStem,
-                      outcome: 'soft-fail'
-                    }
-                  );
-                } else if (sttResult.scriptPath && fs.existsSync(sttResult.scriptPath)) {
-                  sttScriptPath = sttResult.scriptPath;
-                  if (sttDisplayMode === 'burn-in') {
-                    // Prefer STT ASS for burn-in (STT modal disables YouTube subs).
-                    if (sttResult.assPath && fs.existsSync(sttResult.assPath)) {
-                      subtitlePath = sttResult.assPath;
-                    } else {
-                      const siblingAss = findSiblingSubtitle(originalVideoPath);
-                      if (siblingAss) subtitlePath = siblingAss;
-                    }
-                  } else {
-                    // Stage-only: never burn STT (or leftover YT) hardsubs into the remux.
-                    subtitlePath = null;
-                  }
-                  this.logger?.info('DownloadManager', 'Karaoke STT hard-success (sidecar ready)', {
-                    downloadId,
-                    trackId: options.trackId,
-                    scriptPath: sttScriptPath,
-                    assPath: sttResult.assPath || null,
-                    sttDisplayMode,
-                    subtitlePathForBurnIn: subtitlePath || null,
-                    lines: sttResult.script?.lines?.length ?? null,
-                    outcome: 'success'
-                  });
-                } else {
-                  sttSoftFailWarning =
-                    'Karaoke STT reported success but script missing on disk — instrumental without lyrics';
-                  this.logger?.warn(
-                    'DownloadManager',
-                    'Karaoke STT reported success but scriptPath missing on disk (soft-fail)',
-                    {
-                      downloadId,
-                      trackId: options.trackId,
-                      scriptPath: sttResult.scriptPath || null,
-                      outcome: 'soft-fail'
-                    }
-                  );
-                }
-              } catch (sttErr) {
-                sttSoftFailWarning =
-                  sttErr instanceof Error
-                    ? sttErr.message
-                    : 'Karaoke STT failed — instrumental saved without lyrics';
-                this.logger?.warn(
-                  'DownloadManager',
-                  'Karaoke STT threw (soft-fail; continuing instrumental)',
-                  {
-                    downloadId,
-                    trackId: options.trackId,
-                    error: sttErr instanceof Error ? sttErr.message : String(sttErr),
+                    originalExists: originalVideoPath ? fs.existsSync(originalVideoPath) : false,
                     outcome: 'soft-fail'
                   }
                 );
               }
-            } else if (willRunStt) {
-              sttSoftFailWarning =
-                'Karaoke STT skipped (original video missing) — instrumental without lyrics';
-              this.logger?.warn(
+            } else if (deferSttForVocalStem) {
+              this.logger?.info(
                 'DownloadManager',
-                'Karaoke STT gated true but original missing — soft-fail skip',
+                'Karaoke STT deferred until AI vocals stem export (before remux)',
                 {
                   downloadId,
-                  originalVideoPath,
-                  originalExists: originalVideoPath ? fs.existsSync(originalVideoPath) : false,
-                  outcome: 'soft-fail'
+                  preferVocalStem,
+                  instrumentalMethod,
+                  trackId: options.trackId
                 }
               );
             }
@@ -1388,7 +1453,6 @@ export class DownloadManager {
             payload.eta = '--:--';
             this.emitProgress({ ...payload });
 
-            // STT already finished on original — no retainWorkWavs needed for Whisper.
             const result = await processInstrumentalVideo({
               inputVideoPath: originalVideoPath,
               outputPath: instrumentalOut,
@@ -1408,8 +1472,53 @@ export class DownloadManager {
               aiEnableGpu: options.aiEnableGpu,
               aiGpuSupported: options.aiGpuSupported,
               aiGpuPreference: options.aiGpuPreference,
+              exportVocalsWav: deferSttForVocalStem,
+              beforeRemux: deferSttForVocalStem
+                ? async ({ vocalsWavPath }) => {
+                    try {
+                      const outcome = await runKaraokeSttJob(vocalsWavPath);
+                      if (outcome === 'cancelled') {
+                        const err = new Error('Aborted');
+                        err.name = 'AbortError';
+                        throw err;
+                      }
+                      // Return burn-in ASS path (or null for Stage-only).
+                      return { subtitlePath };
+                    } catch (sttErr) {
+                      if (
+                        sttErr &&
+                        typeof sttErr === 'object' &&
+                        (sttErr as { name?: string }).name === 'AbortError'
+                      ) {
+                        throw sttErr;
+                      }
+                      sttSoftFailWarning =
+                        sttErr instanceof Error
+                          ? sttErr.message
+                          : 'Karaoke STT failed — instrumental saved without lyrics';
+                      this.logger?.warn(
+                        'DownloadManager',
+                        'Deferred Karaoke STT threw (soft-fail; continuing remux)',
+                        {
+                          downloadId,
+                          trackId: options.trackId,
+                          error: sttErr instanceof Error ? sttErr.message : String(sttErr),
+                          outcome: 'soft-fail'
+                        }
+                      );
+                      return { subtitlePath: null };
+                    }
+                  }
+                : undefined,
               onProgress: (phase, percent, meta) => {
                 if (payload.status === 'cancelled') return;
+                // beforeRemux STT sets stt_* — do not clobber mid-STT (allow remux after).
+                if (
+                  (payload.status === 'stt_ensuring' || payload.status === 'stt_transcribing') &&
+                  phase !== 'remuxing'
+                ) {
+                  return;
+                }
                 if (phase === 'ensuring_model') {
                   payload.status = 'downloading_model';
                 } else if (phase === 'removing_vocals') {
@@ -1420,11 +1529,9 @@ export class DownloadManager {
                 } else {
                   payload.status = 'processing';
                 }
-                // InstrumentalProcessor reports 0–100 within the conversion pipeline
                 const p = Number.isFinite(percent) ? percent : 0;
                 payload.percent = Math.max(0, Math.min(100, p));
                 payload.speed = '';
-                // Session-truth ORT backend (distinct from Settings capability badge).
                 if (meta?.ortBackend === 'webgpu' || meta?.ortBackend === 'wasm' || meta?.ortBackend === 'pending') {
                   payload.ortBackend = meta.ortBackend;
                 }

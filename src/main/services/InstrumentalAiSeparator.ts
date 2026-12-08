@@ -61,6 +61,11 @@ export type InstrumentalAiSeparateOptions = {
   /** Demuxed extract WAV path — must not be the source MP4. */
   inputWav: string;
   outputWav: string;
+  /**
+   * When set, also write the AI vocals stem (Demucs vocals / MDX residual)
+   * for karaoke STT. Optional — instrumental-only jobs omit this.
+   */
+  outputVocalsWav?: string;
   onProgress?: (info: InstrumentalAiProgress) => void;
   /** When aborted, the utility/fork worker is killed immediately. */
   signal?: AbortSignal;
@@ -311,7 +316,16 @@ export async function separateInstrumentalWithAi(
   options: InstrumentalAiSeparateOptions,
   logger?: Logger
 ): Promise<void> {
-  const { method, modelPath, ortDir, inputWav, outputWav, onProgress, signal } = options;
+  const {
+    method,
+    modelPath,
+    ortDir,
+    inputWav,
+    outputWav,
+    outputVocalsWav,
+    onProgress,
+    signal
+  } = options;
   if (signal?.aborted) {
     const err = new Error('Aborted');
     err.name = 'AbortError';
@@ -639,6 +653,7 @@ export async function separateInstrumentalWithAi(
         ortDir,
         inputWav,
         outputWav,
+        ...(outputVocalsWav ? { outputVocalsWav } : {}),
         aiCpuThreads: effectiveAiCpuThreads,
         aiEnableGpu: options.aiEnableGpu,
         // Hidden Renderer path: force supported so ORT prefers WebGPU EP.
