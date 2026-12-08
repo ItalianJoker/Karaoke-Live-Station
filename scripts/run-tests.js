@@ -3241,8 +3241,8 @@ assert(
     settingsModalSrcV13.includes('aiCpuThreads') &&
     settingsModalSrcV13.includes('autoMaximizeControlOnLaunch') &&
     settingsModalSrcV13.includes('autoOpenStageOnLaunch') &&
-    settingsModalShellV13.includes("useState('2.3.10')"),
-  'SettingsModal wider sidebar layout + launch/AI cores + v2.3.10 footer state'
+    settingsModalShellV13.includes("useState('2.3.11')"),
+  'SettingsModal wider sidebar layout + launch/AI cores + v2.3.11 footer state'
 );
 
 // Instrumental block lives under Library tab component (shell still orders library before audio)
@@ -3262,10 +3262,10 @@ assert(
 const pkgV13 = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
 const changelogV13 = fs.readFileSync(path.resolve(__dirname, '../CHANGELOG.md'), 'utf8');
 const releaseNotesV13 = fs.readFileSync(path.resolve(__dirname, '../RELEASE_NOTES.md'), 'utf8');
-assert(pkgV13.version === '2.3.10', 'package.json version is 2.3.10');
+assert(pkgV13.version === '2.3.11', 'package.json version is 2.3.11');
 assert(
-  changelogV13.includes('## [2.3.10]') || changelogV13.includes('## [2.3.9]'),
-  'CHANGELOG has ## [2.3.10] section'
+  changelogV13.includes('## [2.3.11]') || changelogV13.includes('## [2.3.10]'),
+  'CHANGELOG has ## [2.3.11] section'
 );
 assert(
   changelogV13.includes('## [2.3.4]') || changelogV13.includes('## [2.3.4] '),
@@ -3316,8 +3316,8 @@ assert(
   'CHANGELOG retains ## [1.3.0] section'
 );
 assert(
-  /v2\.3\.10|Version 2\.3\.10|Versione 2\.3\.10/.test(releaseNotesV13),
-  'RELEASE_NOTES mentions 2.3.10'
+  /v2\.3\.11|Version 2\.3\.11|Versione 2\.3\.11/.test(releaseNotesV13),
+  'RELEASE_NOTES mentions 2.3.11'
 );
 
 for (const lang of ['it', 'en', 'es', 'fr']) {
@@ -4161,7 +4161,7 @@ console.log('\n\x1b[36m▶ Suite: Safety-First modularization, virtualization, i
   );
 
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert(pkg.version === '2.3.10', 'package.json is 2.3.10 (new release cycle)');
+  assert(pkg.version === '2.3.11', 'package.json is 2.3.11 (new release cycle)');
 
   // Manual chapter parity markers (DnD / recursive scan / Bungee / AppImage SoundFont)
   for (const manual of [
@@ -5504,7 +5504,7 @@ console.log('\n▶ Suite: Karaoke STT overlay (whisper.cpp)');
       itLoc.stt?.downloadDialogTitle,
     'it.json has STT modal/settings/dialog keys'
   );
-  for (const lang of ['en', 'es', 'fr']) {
+  for (const lang of ['en', 'it', 'es', 'fr']) {
     const loc = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, `../locales/${lang}.json`), 'utf8')
     );
@@ -5513,14 +5513,18 @@ console.log('\n▶ Suite: Karaoke STT overlay (whisper.cpp)');
         loc.library?.instrumentalSttDisplayBurnIn &&
         loc.library?.instrumentalSttDisplayStage &&
         loc.library?.instrumentalSttDisplayRemember &&
+        loc.library?.sttBackendCuda &&
+        loc.library?.sttBackendBlas &&
+        loc.library?.sttFallbackNotice &&
         loc.settings?.sttDisplayMode &&
+        loc.settings?.sttPreferVocalStem &&
         loc.settings?.sttDownload &&
         loc.settings?.sttDownloadConfirm &&
         loc.settings?.sttModelCurrentBadge &&
         loc.settings?.sttModelReady &&
         loc.settings?.sttDeleteConfirm &&
         loc.stt?.downloadDialogConfirm,
-      `${lang}.json has STT + display-mode + Settings download keys`
+      `${lang}.json has STT + display-mode + Settings download + sttBackend keys`
     );
   }
   assert(
@@ -5538,20 +5542,66 @@ console.log('\n▶ Suite: Karaoke STT overlay (whisper.cpp)');
     'DownloadManager hooks KaraokeSttProcessor for instrumental STT'
   );
   assert(
-    dmSrc.includes('Karaoke STT before instrumental') &&
-      dmSrc.includes('never instrumentalOut') &&
-      dmSrc.includes('vocalStemPath: null') &&
+    dmSrc.includes('never instrumentalOut') &&
       dmSrc.includes('sttInputPath = originalVideoPath') &&
+      dmSrc.includes('exportVocalsWav') &&
+      dmSrc.includes('deferSttForVocalStem') &&
+      dmSrc.includes('sttPreferVocalStem') &&
       dmSrc.includes('promoteKaraokeSidecars') &&
+      dmSrc.includes('payload.sttBackend') &&
+      !dmSrc.includes('Vocal stem export not wired yet') &&
       !dmSrc.includes('retainWorkWavs: willRunStt'),
-    'DownloadManager STT runs on original before remux + promotes sidecar (no retainWorkWavs for STT)'
+    'DownloadManager wires vocal stem / deferred STT + sttBackend + promotes sidecar'
   );
-  // Call-order: Whisper STT block must appear before processInstrumentalVideo in the instrumental path.
-  const sttBeforeIdx = dmSrc.indexOf('Karaoke STT before instrumental');
+  // Prefer-stem+AI defers STT into beforeRemux; non-prefer still runs STT before remux await.
+  const deferIdx = dmSrc.indexOf('deferSttForVocalStem');
   const remuxAwaitIdx = dmSrc.indexOf('await processInstrumentalVideo');
   assert(
-    sttBeforeIdx > 0 && remuxAwaitIdx > 0 && sttBeforeIdx < remuxAwaitIdx,
-    'DownloadManager calls processKaraokeSttOverlay before processInstrumentalVideo'
+    deferIdx > 0 && remuxAwaitIdx > 0 && deferIdx < remuxAwaitIdx,
+    'DownloadManager decides deferSttForVocalStem before processInstrumentalVideo'
+  );
+  const procSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/main/services/InstrumentalProcessor.ts'),
+    'utf8'
+  );
+  assert(
+    procSrc.includes('exportVocalsWav') &&
+      procSrc.includes('beforeRemux') &&
+      procSrc.includes('vocalsWav') &&
+      procSrc.includes('outputVocalsWav'),
+    'InstrumentalProcessor exports vocals stem + beforeRemux hook for STT'
+  );
+  const aiCoreSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/main/workers/instrumentalAiSeparateCore.ts'),
+    'utf8'
+  );
+  assert(
+    aiCoreSrc.includes('outputVocalsWav') &&
+      aiCoreSrc.includes('writeMdxVocalsResidual') &&
+      aiCoreSrc.includes('stems.vocals.left'),
+    'AI worker writes Demucs/MDX vocals stem when requested'
+  );
+  const updateSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/main/services/AppUpdateChecker.ts'),
+    'utf8'
+  );
+  assert(
+    updateSrc.includes('unsigned Apple Silicon') &&
+      updateSrc.includes("includes('arm64')") &&
+      updateSrc.includes("includes('mac')") &&
+      updateSrc.includes("endsWith('.zip')") &&
+      updateSrc.includes("endsWith('.dmg')"),
+    'AppUpdateChecker documents zip-first mac selection (arm64 zip before .dmg)'
+  );
+  const cwSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/renderer/components/ControlWindow.tsx'),
+    'utf8'
+  );
+  assert(
+    cwSrc.includes('formatSttBackendChip') &&
+      cwSrc.includes('sttBackendCuda') &&
+      cwSrc.includes('sttFallbackNotice'),
+    'ControlWindow shows STT backend chip + CUDA→BLAS notice'
   );
   assert(
     dmSrc.includes('promoteKaraokeSidecars(tempFilePath, destinationPath') &&
@@ -5835,8 +5885,8 @@ console.log('\n▶ Suite: Karaoke STT overlay (whisper.cpp)');
 
   const pkg230 = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
   assert(
-    pkg230.version === '2.3.10',
-    'package.json is 2.3.10 (STT karaoke uppercase display)'
+    pkg230.version === '2.3.11',
+    'package.json is 2.3.11 (STT vocal stem + backend chip + Mac zip honesty)'
   );
 
   // v2.3.5 — STT ETA + GPU/CPU (whisper.cpp, not ORT WebGPU)

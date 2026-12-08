@@ -58,13 +58,21 @@ export function safeFileSizeBytes(filePath: string | null | undefined): number |
 export function resolveInstrumentalTempWavPaths(
   sourceMp4: string,
   workDir?: string
-): { sourceStem: string; extractedWav: string; instrumentalExtractWav: string } {
+): {
+  sourceStem: string;
+  extractedWav: string;
+  instrumentalExtractWav: string;
+  /** Optional AI vocals stem for STT (speech-bearing; never instrumental). */
+  vocalsWav: string;
+} {
   const dir = workDir || path.dirname(path.resolve(sourceMp4));
   const sourceStem = path.basename(path.resolve(sourceMp4), path.extname(sourceMp4));
   return {
     sourceStem,
     extractedWav: path.join(dir, `${sourceStem}.extract.wav`),
-    instrumentalExtractWav: path.join(dir, `${sourceStem}.instrumental.extract.wav`)
+    instrumentalExtractWav: path.join(dir, `${sourceStem}.instrumental.extract.wav`),
+    // Distinct from demux `*.extract.wav` and instrumental `*.instrumental.extract.wav`.
+    vocalsWav: path.join(dir, `${sourceStem}.vocals.wav`)
   };
 }
 
@@ -161,6 +169,20 @@ export type InstrumentalProcessOptions = {
    * mix audio until Whisper finishes.
    */
   retainWorkWavs?: boolean;
+  /**
+   * When true and AI separation runs, also write `{stem}.vocals.wav`
+   * (Demucs vocals stem / MDX mix−instrumental residual) for karaoke STT.
+   */
+  exportVocalsWav?: boolean;
+  /**
+   * Optional hook after vocal removal and before remux (e.g. Whisper STT on
+   * vocals stem). May override `subtitlePath` for ASS burn-in.
+   */
+  beforeRemux?: (ctx: {
+    vocalsWavPath: string | null;
+    extractedWav: string;
+    instrumentalWav: string;
+  }) => Promise<{ subtitlePath?: string | null } | void>;
 };
 
 export type InstrumentalProcessResult = {
@@ -356,7 +378,9 @@ async function removeVocalsAi(
       ortFallbackReason?: string;
     }
   ) => void,
-  stageClock: { mark: (stage: string, data?: Record<string, unknown>) => void }
+  stageClock: { mark: (stage: string, data?: Record<string, unknown>) => void },
+  /** Optional vocals stem path for karaoke STT (AI write-through). */
+  vocalsWav?: string | null
 ): Promise<void> {
   const { vocalModelManager, ortWasmManager, logger } = options;
   if (!vocalModelManager || !ortWasmManager) {
@@ -478,6 +502,8 @@ async function removeVocalsAi(
       // Explicit: demuxed extract WAV only — never sourceMp4.
       inputWav: extractedWav,
       outputWav: instrumentalWav,
+      // Optional karaoke STT vocals stem (Demucs vocals / MDX residual).
+      ...(vocalsWav ? { outputVocalsWav: vocalsWav } : {}),
       signal: options.signal,
       durationSec: durationSec > 0 ? durationSec : undefined,
       aiCpuThreads: options.aiCpuThreads,
@@ -615,8 +641,13 @@ export async function processInstrumentalVideo(
 
   const workDir = path.dirname(output);
   // Paths keyed off the source MP4 stem (downloadId), not the remux basename.
-  const { sourceStem, extractedWav, instrumentalExtractWav: instrumentalWav } =
-    resolveInstrumentalTempWavPaths(input, workDir);
+  const {
+    sourceStem,
+    extractedWav,
+    instrumentalExtractWav: instrumentalWav,
+    vocalsWav
+  } = resolveInstrumentalTempWavPaths(input, workDir);
+  const exportVocals = options.exportVocalsWav === true && useAi;
   const stagingOut = `${output}.partial.mp4`;
 
   const pipelineStartedAt = Date.now();
@@ -740,7 +771,8 @@ export async function processInstrumentalVideo(
         selected as AiVocalRemoverMethod,
         options,
         report,
-        stageClock
+        stageClock,
+        exportVocals ? vocalsWav : null
       );
     } else {
       logger?.debug(
@@ -789,12 +821,60 @@ export async function processInstrumentalVideo(
     }
 
     throwIfAborted(signal);
-    report('remuxing', 75);
-    const subtitlePath =
+
+    // Prefer real AI vocals stem when present; else null → STT falls back to mix.
+    const vocalsReady =
+      exportVocals &&
+      vocalsWav &&
+      fs.existsSync(vocalsWav) &&
+      (safeFileSizeBytes(vocalsWav) ?? 0) >= 1024
+        ? vocalsWav
+        : null;
+    if (exportVocals && !vocalsReady) {
+      logger?.warn(
+        'InstrumentalProcessor',
+        'Vocals stem export requested but missing/empty — STT will use original mix',
+        {
+          vocalsWav,
+          vocalsBytes: safeFileSizeBytes(vocalsWav),
+          algorithm: selected
+        }
+      );
+    }
+
+    let subtitlePath =
       options.subtitlePath && fs.existsSync(options.subtitlePath)
         ? options.subtitlePath
         : findSiblingSubtitle(input);
 
+    if (options.beforeRemux) {
+      stageClock.mark('before_remux_hook_start', {
+        vocalsWavPath: vocalsReady,
+        extractedWav,
+        instrumentalWav
+      });
+      const hookResult = await options.beforeRemux({
+        vocalsWavPath: vocalsReady,
+        extractedWav,
+        instrumentalWav
+      });
+      throwIfAborted(signal);
+      if (hookResult && 'subtitlePath' in hookResult) {
+        const next = hookResult.subtitlePath;
+        subtitlePath =
+          next && fs.existsSync(next)
+            ? next
+            : next === null
+              ? null
+              : subtitlePath;
+      }
+      stageClock.mark('before_remux_hook_done', {
+        subtitlePath: subtitlePath || null,
+        usedVocalsStem: Boolean(vocalsReady)
+      });
+    }
+
+    report('remuxing', 75);
     stageClock.mark('remux_start', {
       sourceMp4: input,
       instrumentalWav,
@@ -954,5 +1034,7 @@ export async function processInstrumentalVideo(
       safeUnlink(extractedWav);
       safeUnlink(instrumentalWav);
     }
+    // Vocals stem is always ephemeral (STT reads it inside beforeRemux).
+    safeUnlink(vocalsWav);
   }
 }

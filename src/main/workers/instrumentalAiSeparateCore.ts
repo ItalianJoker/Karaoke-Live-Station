@@ -59,6 +59,8 @@ export type InstrumentalAiSeparateRequest = {
   ortDir: string;
   inputWav: string;
   outputWav: string;
+  /** Optional speech-bearing vocals stem for karaoke STT. */
+  outputVocalsWav?: string;
   aiCpuThreads?: number | null;
   aiEnableGpu?: boolean;
   aiGpuSupported?: boolean;
@@ -136,6 +138,25 @@ function ortWasmConfigFromDir(ortDir: string): {
   };
 }
 
+/** Write mix − instrumental residual as a vocals stem for karaoke STT (MDX). */
+function writeMdxVocalsResidual(
+  mixL: Float32Array,
+  mixR: Float32Array,
+  instL: Float32Array,
+  instR: Float32Array,
+  outputVocalsWav: string,
+  sampleRate: number
+): void {
+  const n = mixL.length;
+  const vL = new Float32Array(n);
+  const vR = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    vL[i] = mixL[i] - (instL[i] ?? 0);
+    vR[i] = mixR[i] - (instR[i] ?? 0);
+  }
+  writePcmWavFile(outputVocalsWav, vL, vR, sampleRate);
+}
+
 async function separateMdx(
   modelPath: string,
   ortDir: string,
@@ -152,6 +173,7 @@ async function separateMdx(
     aiGpuSupported?: boolean;
     aiGpuPowerPreference?: 'high-performance' | 'low-power';
     allowInProcessWasmFallback?: boolean;
+    outputVocalsWav?: string;
   }
 ): Promise<void> {
   const wav = readPcmWavFile(inputWav);
@@ -218,6 +240,10 @@ async function separateMdx(
     });
   });
   writePcmWavFile(outputWav, outL, outR, MDX_SAMPLE_RATE);
+  // Honest STT stem: MDX residual (mix − other) when caller requested vocals export.
+  if (mdxOpts?.outputVocalsWav) {
+    writeMdxVocalsResidual(left, right, outL, outR, mdxOpts.outputVocalsWav, MDX_SAMPLE_RATE);
+  }
 }
 
 async function separateDemucs(
@@ -236,6 +262,7 @@ async function separateDemucs(
     demucsShifts?: number;
     demucsSegmentSize?: number;
     demucsOverlap?: number;
+    outputVocalsWav?: string;
   }
 ): Promise<void> {
   const demucsMod = await import('demucs-web');
@@ -384,6 +411,15 @@ async function separateDemucs(
       outR[i] = stems.drums.right[i] + stems.bass.right[i] + stems.other.right[i];
     }
     writePcmWavFile(outputWav, outL, outR, CONSTANTS.SAMPLE_RATE);
+    // Real Demucs vocals stem for karaoke STT when requested (not discarded).
+    if (demucsOpts?.outputVocalsWav) {
+      writePcmWavFile(
+        demucsOpts.outputVocalsWav,
+        stems.vocals.left,
+        stems.vocals.right,
+        CONSTANTS.SAMPLE_RATE
+      );
+    }
   };
 
   if (resolved.preferWebGpu) {
@@ -523,7 +559,8 @@ export async function runInstrumentalAiSeparate(
           aiEnableGpu: req.aiEnableGpu,
           aiGpuSupported: req.aiGpuSupported,
           aiGpuPowerPreference: req.aiGpuPowerPreference,
-          allowInProcessWasmFallback
+          allowInProcessWasmFallback,
+          outputVocalsWav: req.outputVocalsWav
         });
         break;
       case 'aiHtDemucs':
@@ -535,7 +572,8 @@ export async function runInstrumentalAiSeparate(
           allowInProcessWasmFallback,
           demucsShifts: req.demucsShifts,
           demucsSegmentSize: req.demucsSegmentSize,
-          demucsOverlap: req.demucsOverlap
+          demucsOverlap: req.demucsOverlap,
+          outputVocalsWav: req.outputVocalsWav
         });
         break;
       case 'aiBsRoformer':

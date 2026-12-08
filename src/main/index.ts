@@ -1043,7 +1043,7 @@ class KaraokeMainProcess {
     });
 
     ipcMain.handle('system:get-app-version', () => {
-      return app.getVersion() || '2.3.10';
+      return app.getVersion() || '2.3.11';
     });
 
     /**
@@ -1516,6 +1516,7 @@ class KaraokeMainProcess {
           sttModelId?: 'tiny' | 'base' | 'small' | 'medium' | 'large-v3';
           sttDisplayMode?: 'burn-in' | 'stage';
           sttLanguage?: string;
+          sttPreferVocalStem?: boolean;
         }
       ) => {
         const libraryPath =
@@ -1647,6 +1648,11 @@ class KaraokeMainProcess {
                   (this.currentSettings as { language?: string }).language !== 'autodetect'
                 ? (this.currentSettings as { language?: string }).language
                 : undefined,
+          sttPreferVocalStem:
+            options.sttPreferVocalStem !== undefined
+              ? options.sttPreferVocalStem !== false
+              : (this.currentSettings as { sttPreferVocalStem?: boolean } | undefined)
+                    ?.sttPreferVocalStem !== false,
           libraryPath,
           catalogTracks
         });

@@ -57,6 +57,8 @@ export type KaraokeSttResult = {
   /** Effective whisper-cli backend after ensure + optional CUDA→BLAS fallback. */
   sttBackend?: WhisperCliBackend;
   sttThreads?: number;
+  /** Present when CUDA soft-fell back to BLAS (honest UI disclosure). */
+  sttFallbackReason?: string;
 };
 
 /** Optional telemetry on STT progress (ETA / backend) for DownloadManager. */
@@ -64,6 +66,8 @@ export type KaraokeSttProgressMeta = {
   etaSec?: number;
   sttBackend?: WhisperCliBackend;
   sttThreads?: number;
+  /** Set once when CUDA whisper soft-falls back to BLAS at runtime. */
+  sttFallbackReason?: string;
 };
 
 /** Clip process stdout/stderr for structured logs (no secrets expected; keep tails short). */
@@ -133,6 +137,7 @@ export async function processKaraokeSttOverlay(options: {
     aiGpuPreference: gpuPref
   });
   let sttBackend: WhisperCliBackend = requestedBackend;
+  let sttFallbackReason: string | undefined;
   const forceNoGpu = whisperForceNoGpu({ aiEnableGpu: gpuOn, aiGpuPreference: gpuPref });
   const corr = {
     downloadId: options.correlationId || undefined,
@@ -198,10 +203,17 @@ export async function processKaraokeSttOverlay(options: {
     const installed = options.whisperManager.getInstalledBackend();
     if (installed) sttBackend = installed;
     corr.sttBackend = sttBackend;
+    if (requestedBackend === 'cublas-11.8' && sttBackend === 'blas' && !sttFallbackReason) {
+      sttFallbackReason =
+        'CUDA whisper-cli unavailable — using CPU BLAS (soft fallback during ensure)';
+      options.logger?.warn('KaraokeSttProcessor', sttFallbackReason, corr);
+      report('ensuring_engine', 8, { sttBackend, sttFallbackReason });
+    }
     options.logger?.info('KaraokeSttProcessor', 'Whisper binary ready', {
       ...corr,
       binaryPath: binPath,
-      installedBackend: installed || null
+      installedBackend: installed || null,
+      sttFallbackReason: sttFallbackReason || null
     });
     throwIfAborted(options.signal);
     report('ensuring_engine', 8);
@@ -294,17 +306,22 @@ export async function processKaraokeSttOverlay(options: {
     } catch (whisperErr) {
       // Runtime CUDA failure after a successful -h probe → one BLAS retry (soft).
       if (sttBackend === 'cublas-11.8' && !options.signal?.aborted) {
+        const cudaErr =
+          whisperErr instanceof Error ? whisperErr.message : String(whisperErr);
+        sttFallbackReason = `CUDA whisper-cli failed — fell back to CPU BLAS: ${cudaErr}`;
         options.logger?.warn(
           'KaraokeSttProcessor',
           'CUDA whisper-cli failed at runtime — retrying with CPU BLAS',
           {
             ...corr,
-            error: whisperErr instanceof Error ? whisperErr.message : String(whisperErr)
+            error: cudaErr,
+            sttFallbackReason
           }
         );
         binPath = await options.whisperManager.ensureBinary(options.signal, 'blas');
         sttBackend = options.whisperManager.getInstalledBackend() || 'blas';
         corr.sttBackend = sttBackend;
+        report('transcribing', 40, { sttBackend, sttFallbackReason });
         jsonPath = await runWhisperCli({
           binPath,
           modelPath,
@@ -324,7 +341,7 @@ export async function processKaraokeSttOverlay(options: {
               const remaining = elapsed * ((1 - p) / p);
               if (Number.isFinite(remaining) && remaining >= 0) etaSec = remaining;
             }
-            report('transcribing', mapped, { etaSec, sttBackend });
+            report('transcribing', mapped, { etaSec, sttBackend, sttFallbackReason });
           }
         });
       } else {
@@ -429,7 +446,8 @@ export async function processKaraokeSttOverlay(options: {
       script,
       usedVocalStem,
       sttBackend,
-      sttThreads
+      sttThreads,
+      sttFallbackReason
     };
   } catch (err) {
     if (isAbortError(err) || options.signal?.aborted) {
@@ -443,7 +461,8 @@ export async function processKaraokeSttOverlay(options: {
         usedVocalStem,
         error: 'Cancelled',
         sttBackend,
-        sttThreads
+        sttThreads,
+        sttFallbackReason
       };
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -452,7 +471,14 @@ export async function processKaraokeSttOverlay(options: {
       usedVocalStem,
       error: message
     });
-    return { success: false, error: message, usedVocalStem, sttBackend, sttThreads };
+    return {
+      success: false,
+      error: message,
+      usedVocalStem,
+      sttBackend,
+      sttThreads,
+      sttFallbackReason
+    };
   } finally {
     // Cleanup work temps (keep script)
     for (const p of [

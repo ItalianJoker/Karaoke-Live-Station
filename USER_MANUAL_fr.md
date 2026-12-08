@@ -80,7 +80,7 @@ L’application n’autorise **qu’une seule instance** en cours d’exécution
 
 - **Linux** (Ubuntu/Debian, Fedora, Arch et similaires)
 - **Windows** 10/11 64 bits
-- **macOS** 11+ (Apple Silicon et Intel)
+- **macOS** 11+ — les releases CI officielles sont uniquement un **zip arm64 Apple Silicon non signé** (pas de `.dmg` / notarisation). Intel Mac non couvert par l’artifact Actions.
 
 Recommandé : bureau étendu sur **deux moniteurs** (Régie + Scène) et, si possible, interface audio USB multi-sortie pour séparer Master et casque CUE.
 

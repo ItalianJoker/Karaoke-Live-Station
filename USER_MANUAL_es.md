@@ -80,7 +80,7 @@ La aplicación permite **una sola instancia** en ejecución. Un segundo arranque
 
 - **Linux** (Ubuntu/Debian, Fedora, Arch y similares)
 - **Windows** 10/11 de 64 bits
-- **macOS** 11+ (Apple Silicon e Intel)
+- **macOS** 11+ — las releases oficiales CI son solo **zip arm64 Apple Silicon sin firmar** (sin `.dmg` / notarización). Intel Mac no cubierto por el artifact de Actions.
 
 Recomendado: escritorio extendido a **dos monitores** (Regia + Escenario) y, si es posible, interfaz de audio USB multi-salida para separar Master y auriculares CUE.
 
